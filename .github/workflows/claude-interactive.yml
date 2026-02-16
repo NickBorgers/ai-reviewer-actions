@@ -1,0 +1,328 @@
+name: "Claude Interactive"
+
+# Reusable workflow — handles @claude mentions in issue/PR comments and auto-resolves
+# new issues. The consuming repo's thin wrapper handles event triggers and @claude filtering
+# (since workflow_call can't define its own triggers), then passes context to this workflow.
+#
+# SECURITY NOTE: This workflow grants Claude Code access to secrets and write permissions.
+# The consuming repo must check authorization before calling this workflow.
+
+on:
+  workflow_call:
+    inputs:
+      devcontainer_image:
+        required: true
+        type: string
+      model:
+        required: false
+        default: "opus"
+        type: string
+      max_turns:
+        description: 'Max turns for @claude comment handling'
+        required: false
+        default: 400
+        type: number
+      max_turns_issue:
+        description: 'Max turns for issue auto-resolution'
+        required: false
+        default: 600
+        type: number
+      repo_rules_file:
+        description: 'Path to repo-specific rules file for the interactive agent'
+        required: false
+        default: ".github/claude-repo-rules.md"
+        type: string
+      event_name:
+        description: 'The triggering event name (issue_comment, pull_request_review_comment, pull_request_review, issues)'
+        required: true
+        type: string
+      is_at_claude:
+        description: 'Whether the event is an @claude mention (true/false)'
+        required: false
+        default: "true"
+        type: string
+      is_new_issue:
+        description: 'Whether this is a new issue to auto-resolve (true/false)'
+        required: false
+        default: "false"
+        type: string
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: true
+      WORKFLOW_PAT:
+        required: true
+
+jobs:
+  # Handle @claude mentions in comments
+  claude-comment:
+    if: inputs.is_at_claude == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+      actions: read
+      packages: read
+
+    steps:
+      - name: Get PR context
+        id: pr-context
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          IS_PR="false"
+          PR_HEAD_REF=""
+          PR_NUMBER=""
+
+          EVENT_NAME="${{ inputs.event_name }}"
+
+          if [ "$EVENT_NAME" = "pull_request_review_comment" ]; then
+            IS_PR="true"
+            PR_NUMBER="${{ github.event.pull_request.number }}"
+            PR_HEAD_REF="${{ github.event.pull_request.head.ref }}"
+          elif [ "$EVENT_NAME" = "pull_request_review" ]; then
+            IS_PR="true"
+            PR_NUMBER="${{ github.event.pull_request.number }}"
+            PR_HEAD_REF="${{ github.event.pull_request.head.ref }}"
+          elif [ "$EVENT_NAME" = "issue_comment" ]; then
+            if [ -n "${{ github.event.issue.pull_request }}" ]; then
+              IS_PR="true"
+              PR_NUMBER="${{ github.event.issue.number }}"
+              PR_HEAD_REF=$(gh api repos/${{ github.repository }}/pulls/${PR_NUMBER} --jq '.head.ref')
+            fi
+          fi
+
+          echo "is_pr=$IS_PR" >> $GITHUB_OUTPUT
+          echo "pr_number=$PR_NUMBER" >> $GITHUB_OUTPUT
+          echo "pr_head_ref=$PR_HEAD_REF" >> $GITHUB_OUTPUT
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.WORKFLOW_PAT }}
+          ref: ${{ steps.pr-context.outputs.is_pr == 'true' && steps.pr-context.outputs.pr_head_ref || github.ref }}
+
+      - name: Setup devcontainer mounts
+        run: mkdir -p ~/.config/gh ~/.claude ~/.azure
+
+      - name: Extract comment body
+        id: comment
+        env:
+          EVENT_NAME: ${{ inputs.event_name }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          REVIEW_BODY: ${{ github.event.review.body }}
+          ISSUE_BODY: ${{ github.event.issue.body }}
+        run: |
+          echo "body<<EOF" >> $GITHUB_OUTPUT
+          if [ "$EVENT_NAME" = "issue_comment" ]; then
+            echo "$COMMENT_BODY" >> $GITHUB_OUTPUT
+          elif [ "$EVENT_NAME" = "pull_request_review_comment" ]; then
+            echo "$COMMENT_BODY" >> $GITHUB_OUTPUT
+          elif [ "$EVENT_NAME" = "pull_request_review" ]; then
+            echo "$REVIEW_BODY" >> $GITHUB_OUTPUT
+          else
+            echo "$ISSUE_BODY" >> $GITHUB_OUTPUT
+          fi
+          echo "EOF" >> $GITHUB_OUTPUT
+
+      - name: Load repo rules
+        id: repo-rules
+        run: |
+          RULES_FILE="${{ inputs.repo_rules_file }}"
+          if [ -f "$RULES_FILE" ]; then
+            echo "Found repo rules file: $RULES_FILE"
+            echo "rules<<EOF" >> $GITHUB_OUTPUT
+            cat "$RULES_FILE" >> $GITHUB_OUTPUT
+            echo "EOF" >> $GITHUB_OUTPUT
+          else
+            echo "No repo rules file found at $RULES_FILE"
+            echo "rules=" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run Claude in devcontainer
+        uses: devcontainers/ci@v0.3
+        with:
+          imageName: ${{ inputs.devcontainer_image }}
+          cacheFrom: ${{ inputs.devcontainer_image }}
+          push: never
+          env: |
+            CLAUDE_CODE_OAUTH_TOKEN=${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+            GH_TOKEN=${{ secrets.WORKFLOW_PAT }}
+            COMMENT_BODY=${{ steps.comment.outputs.body }}
+            ISSUE_NUMBER=${{ github.event.issue.number || github.event.pull_request.number }}
+            REPO=${{ github.repository }}
+            IS_PR=${{ steps.pr-context.outputs.is_pr }}
+            PR_HEAD_REF=${{ steps.pr-context.outputs.pr_head_ref }}
+            REPO_RULES=${{ steps.repo-rules.outputs.rules }}
+          runCmd: |
+            if [ "$IS_PR" = "true" ]; then
+              PROMPT="You are an autonomous agent responding to a request on PR #${ISSUE_NUMBER} in ${REPO}.
+
+            The user said: ${COMMENT_BODY}
+
+            YOUR TASK: IMPLEMENT the requested changes. Do NOT just provide review comments or suggestions.
+
+            WORKFLOW:
+            1. Read the user's request carefully
+            2. If they reference another comment, fetch it: gh api repos/${REPO}/issues/${ISSUE_NUMBER}/comments
+            3. Understand what changes are needed
+            4. Implement the changes in the code
+            5. Validate your changes
+            6. Commit your changes with a descriptive message
+            7. Push to the PR branch: git push origin ${PR_HEAD_REF}
+            8. Post a summary comment: gh pr comment ${ISSUE_NUMBER} --body 'YOUR_SUMMARY'
+
+            ${REPO_RULES}
+
+            You are on branch ${PR_HEAD_REF}. Make the changes, commit, and push them."
+            else
+              PROMPT="You are responding to a request in ${REPO} issue #${ISSUE_NUMBER}.
+
+            The user said: ${COMMENT_BODY}
+
+            ${REPO_RULES}
+
+            Complete the user's request. If you make changes, create a branch, commit them, and open a PR.
+            Reply to the user using: gh issue comment ${ISSUE_NUMBER} --body 'YOUR_RESPONSE'"
+            fi
+
+            claude --print \
+              --verbose \
+              --output-format stream-json \
+              --model ${{ inputs.model }} \
+              --dangerously-skip-permissions \
+              --max-turns ${{ inputs.max_turns }} \
+              "$PROMPT" < /dev/null 2>&1 | tee claude-conversation.jsonl
+
+      - name: Upload Claude conversation log
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: claude-conversation-log
+          path: claude-conversation.jsonl
+          retention-days: 7
+
+  # Auto-resolve new issues by opening a PR
+  resolve-issue:
+    if: inputs.is_new_issue == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+      packages: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.WORKFLOW_PAT }}
+
+      - name: Setup devcontainer mounts
+        run: mkdir -p ~/.config/gh ~/.claude ~/.azure
+
+      - name: Label issue as claude-started
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh label create "claude-started" --color "7057ff" --description "Claude Code is working on this issue" --repo ${{ github.repository }} 2>/dev/null || true
+          gh issue edit ${{ github.event.issue.number }} --add-label "claude-started" --repo ${{ github.repository }}
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Load repo rules
+        id: repo-rules
+        run: |
+          RULES_FILE="${{ inputs.repo_rules_file }}"
+          if [ -f "$RULES_FILE" ]; then
+            echo "rules<<EOF" >> $GITHUB_OUTPUT
+            cat "$RULES_FILE" >> $GITHUB_OUTPUT
+            echo "EOF" >> $GITHUB_OUTPUT
+          else
+            echo "rules=" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Resolve issue in devcontainer
+        uses: devcontainers/ci@v0.3
+        with:
+          imageName: ${{ inputs.devcontainer_image }}
+          cacheFrom: ${{ inputs.devcontainer_image }}
+          push: never
+          env: |
+            CLAUDE_CODE_OAUTH_TOKEN=${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+            GH_TOKEN=${{ secrets.WORKFLOW_PAT }}
+            ISSUE_NUMBER=${{ github.event.issue.number }}
+            ISSUE_TITLE=${{ github.event.issue.title }}
+            REPO=${{ github.repository }}
+            REPO_RULES=${{ steps.repo-rules.outputs.rules }}
+          runCmd: |
+            ISSUE_BODY=$(gh api "repos/${REPO}/issues/${ISSUE_NUMBER}" --jq '.body')
+            ISSUE_COMMENTS=$(gh api "repos/${REPO}/issues/${ISSUE_NUMBER}/comments" \
+              --jq '.[] | "---\n**\(.user.login)** commented at \(.created_at):\n\(.body)\n"' 2>/dev/null | head -c 50000 || echo "")
+
+            claude --print \
+              --verbose \
+              --output-format stream-json \
+              --model ${{ inputs.model }} \
+              --dangerously-skip-permissions \
+              --max-turns ${{ inputs.max_turns_issue }} \
+              "You are an autonomous agent tasked with resolving GitHub issue #${ISSUE_NUMBER}.
+
+            ISSUE TITLE: ${ISSUE_TITLE}
+
+            ISSUE BODY:
+            ${ISSUE_BODY}
+
+            ISSUE COMMENTS (if any):
+            ${ISSUE_COMMENTS}
+
+            YOUR TASK:
+            1. Analyze the issue and understand what needs to be done
+            2. Explore the codebase to find relevant files
+            3. Implement the fix or feature
+            4. Validate your changes
+            5. Create a branch, commit your changes, and open a PR
+
+            ${REPO_RULES}
+
+            BRANCH NAMING: Use \`claude/issue-${ISSUE_NUMBER}\` as the branch name.
+
+            PR CREATION:
+            gh pr create --title 'Fix #${ISSUE_NUMBER}: <brief description>' \\
+              --body 'Resolves #${ISSUE_NUMBER}
+
+            ## Summary
+            <describe what you changed>
+
+            ## Test Plan
+            <how to verify the fix>
+
+            Generated with Claude Code' \\
+              --head claude/issue-${ISSUE_NUMBER}
+
+            If you cannot resolve the issue, comment explaining what clarification is needed:
+            gh issue comment ${ISSUE_NUMBER} --body 'YOUR_EXPLANATION'" < /dev/null 2>&1 | tee resolve-issue-conversation.jsonl
+
+      - name: Upload issue resolution conversation log
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: resolve-issue-conversation-log
+          path: resolve-issue-conversation.jsonl
+          retention-days: 7

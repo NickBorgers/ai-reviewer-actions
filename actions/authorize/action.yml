@@ -1,0 +1,59 @@
+name: Authorize Actor
+description: Check if the actor is an OWNER, MEMBER, or COLLABORATOR of the repository
+
+outputs:
+  authorized:
+    description: "'true' if authorized, 'false' otherwise"
+    value: ${{ steps.check-auth.outputs.authorized }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check authorization
+      id: check-auth
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        EVENT_NAME="${{ github.event_name }}"
+
+        case "$EVENT_NAME" in
+          issue_comment)
+            AUTHOR_ASSOC="${{ github.event.comment.author_association }}"
+            ACTOR="${{ github.event.comment.user.login }}"
+            ;;
+          pull_request_review_comment)
+            AUTHOR_ASSOC="${{ github.event.comment.author_association }}"
+            ACTOR="${{ github.event.comment.user.login }}"
+            ;;
+          pull_request_review)
+            AUTHOR_ASSOC="${{ github.event.review.author_association }}"
+            ACTOR="${{ github.event.review.user.login }}"
+            ;;
+          issues)
+            AUTHOR_ASSOC="${{ github.event.issue.author_association }}"
+            ACTOR="${{ github.event.issue.user.login }}"
+            ;;
+          *)
+            echo "Unknown event type: $EVENT_NAME"
+            echo "authorized=false" >> $GITHUB_OUTPUT
+            exit 0
+            ;;
+        esac
+
+        echo "Event: $EVENT_NAME"
+        echo "Actor: $ACTOR"
+        echo "Author association: $AUTHOR_ASSOC"
+
+        case "$AUTHOR_ASSOC" in
+          OWNER|MEMBER|COLLABORATOR)
+            echo "Authorized: $ACTOR is a $AUTHOR_ASSOC"
+            echo "authorized=true" >> $GITHUB_OUTPUT
+            ;;
+          *)
+            echo "Not authorized: $ACTOR is a $AUTHOR_ASSOC"
+            echo "External users cannot trigger Claude Code workflows."
+            echo "This is a security measure to prevent prompt injection attacks."
+            echo "authorized=false" >> $GITHUB_OUTPUT
+            ;;
+        esac

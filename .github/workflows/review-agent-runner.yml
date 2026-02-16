@@ -1,0 +1,297 @@
+name: "Review Agent Runner"
+
+# Reusable workflow — generic runner for any Claude review agent.
+# Handles: test verification polling, PR checkout, devcontainer mounts,
+# GHCR login, prompt loading (base + repo-specific), Claude execution,
+# and artifact upload.
+#
+# Prompt loading mechanism:
+# 1. Checks out the consuming repo (PR branch)
+# 2. Checks out ai-reviewer-actions to .ai-reviewer-actions/
+# 3. Reads base prompt from .ai-reviewer-actions/prompts/{review_type}-base.md (if exists)
+# 4. Reads repo-specific prompt from .github/review-prompts/{review_type}.md (if exists)
+# 5. Concatenates: base prompt + repo-specific additions
+# 6. Injects environment variables (PR_NUMBER, PR_TITLE, etc.)
+# 7. Passes combined prompt to `claude --print` inside devcontainer
+
+on:
+  workflow_call:
+    inputs:
+      pr_number:
+        required: true
+        type: string
+      pr_title:
+        required: false
+        default: ""
+        type: string
+      pr_body_b64:
+        required: false
+        default: ""
+        type: string
+      head_ref:
+        required: true
+        type: string
+      head_repo:
+        required: true
+        type: string
+      issue_number:
+        required: false
+        default: ""
+        type: string
+      issue_title:
+        required: false
+        default: ""
+        type: string
+      issue_body_b64:
+        required: false
+        default: ""
+        type: string
+      devcontainer_image:
+        required: true
+        type: string
+      review_type:
+        description: 'Review type (e.g. "design", "code", "test", "docs", "psych", "crypto")'
+        required: true
+        type: string
+      model:
+        description: 'Claude model to use'
+        required: false
+        default: "opus"
+        type: string
+      max_turns:
+        description: 'Max turns for Claude'
+        required: false
+        default: 450
+        type: number
+      verify_tests:
+        description: 'Whether to poll for test pass before reviewing'
+        required: false
+        default: true
+        type: boolean
+      can_push:
+        description: 'Whether the agent can push code changes'
+        required: false
+        default: false
+        type: boolean
+      tests_check_name:
+        description: 'Name of the check-run to verify'
+        required: false
+        default: "All Required Tests"
+        type: string
+      actions_ref:
+        description: 'Ref for ai-reviewer-actions checkout'
+        required: false
+        default: "v1"
+        type: string
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: true
+      WORKFLOW_PAT:
+        required: true
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+      packages: read
+
+    steps:
+      - name: Verify tests passed on current commit
+        if: inputs.verify_tests
+        id: verify-tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          HEAD_SHA=$(gh api repos/${{ github.repository }}/pulls/${{ inputs.pr_number }} --jq '.head.sha')
+          echo "Checking test status for commit $HEAD_SHA"
+
+          MAX_ATTEMPTS=40
+          ATTEMPT=1
+          while [ $ATTEMPT -le $MAX_ATTEMPTS ]; do
+            STATUS=$(gh api repos/${{ github.repository }}/commits/$HEAD_SHA/check-runs \
+              --jq '[.check_runs[] | select(.name == "${{ inputs.tests_check_name }}")] | sort_by(.completed_at) | last | .conclusion' 2>/dev/null || echo "")
+
+            if [ "$STATUS" = "success" ]; then
+              echo "${{ inputs.tests_check_name }} passed on current commit"
+              echo "verified=true" >> $GITHUB_OUTPUT
+              exit 0
+            fi
+
+            if [ $ATTEMPT -lt $MAX_ATTEMPTS ]; then
+              echo "Attempt $ATTEMPT/$MAX_ATTEMPTS: Check run not found yet (status: ${STATUS:-not found}), waiting 10s..."
+              sleep 10
+            fi
+            ATTEMPT=$((ATTEMPT + 1))
+          done
+
+          echo "Tests have not passed on current commit after $MAX_ATTEMPTS attempts"
+          echo "verified=false" >> $GITHUB_OUTPUT
+
+      - name: Check if should proceed
+        id: should-proceed
+        run: |
+          if [ "${{ inputs.verify_tests }}" = "true" ]; then
+            echo "proceed=${{ steps.verify-tests.outputs.verified }}" >> $GITHUB_OUTPUT
+          else
+            echo "proceed=true" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Checkout PR branch
+        if: steps.should-proceed.outputs.proceed == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.head_ref }}
+          repository: ${{ inputs.head_repo }}
+          fetch-depth: 0
+          token: ${{ secrets.WORKFLOW_PAT }}
+
+      - name: Pull latest changes
+        if: steps.should-proceed.outputs.proceed == 'true'
+        run: git pull origin ${{ inputs.head_ref }} || true
+
+      - name: Checkout ai-reviewer-actions for base prompts
+        if: steps.should-proceed.outputs.proceed == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: NickBorgers/ai-reviewer-actions
+          ref: ${{ inputs.actions_ref }}
+          path: .ai-reviewer-actions
+          token: ${{ github.token }}
+
+      - name: Assemble prompt
+        if: steps.should-proceed.outputs.proceed == 'true'
+        id: prompt
+        env:
+          PR_NUMBER: ${{ inputs.pr_number }}
+          PR_TITLE: ${{ inputs.pr_title }}
+          PR_BODY_B64: ${{ inputs.pr_body_b64 }}
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+          ISSUE_TITLE: ${{ inputs.issue_title }}
+          ISSUE_BODY_B64: ${{ inputs.issue_body_b64 }}
+          HEAD_REF: ${{ inputs.head_ref }}
+          REPO: ${{ github.repository }}
+          REVIEW_TYPE: ${{ inputs.review_type }}
+        run: |
+          BASE_PROMPT_FILE=".ai-reviewer-actions/prompts/${REVIEW_TYPE}-base.md"
+          REPO_PROMPT_FILE=".github/review-prompts/${REVIEW_TYPE}.md"
+
+          COMBINED_PROMPT=""
+
+          # Load base prompt if it exists
+          if [ -f "$BASE_PROMPT_FILE" ]; then
+            echo "Loading base prompt: $BASE_PROMPT_FILE"
+            COMBINED_PROMPT=$(cat "$BASE_PROMPT_FILE")
+          fi
+
+          # Load repo-specific prompt if it exists
+          if [ -f "$REPO_PROMPT_FILE" ]; then
+            echo "Loading repo-specific prompt: $REPO_PROMPT_FILE"
+            if [ -n "$COMBINED_PROMPT" ]; then
+              COMBINED_PROMPT="${COMBINED_PROMPT}
+
+          ---
+
+          $(cat "$REPO_PROMPT_FILE")"
+            else
+              COMBINED_PROMPT=$(cat "$REPO_PROMPT_FILE")
+            fi
+          fi
+
+          # If neither exists, fail
+          if [ -z "$COMBINED_PROMPT" ]; then
+            echo "ERROR: No prompt found for review type '${REVIEW_TYPE}'"
+            echo "Checked: $BASE_PROMPT_FILE and $REPO_PROMPT_FILE"
+            exit 1
+          fi
+
+          # Decode PR body and issue body for variable substitution
+          PR_BODY=$(echo "$PR_BODY_B64" | base64 -d 2>/dev/null || echo "")
+          ISSUE_BODY=$(echo "$ISSUE_BODY_B64" | base64 -d 2>/dev/null || echo "")
+
+          # Fetch issue comments if we have an issue number
+          ISSUE_COMMENTS=""
+          if [ -n "$ISSUE_NUMBER" ]; then
+            ISSUE_COMMENTS=$(gh api "repos/${REPO}/issues/${ISSUE_NUMBER}/comments" \
+              --jq '.[] | "---\n**\(.user.login)** commented at \(.created_at):\n\(.body)\n"' 2>/dev/null | head -c 50000 || echo "")
+          fi
+
+          # Export all variables for envsubst
+          export PR_NUMBER PR_TITLE PR_BODY ISSUE_NUMBER ISSUE_TITLE ISSUE_BODY ISSUE_COMMENTS HEAD_REF REPO
+
+          # Apply variable substitution
+          FINAL_PROMPT=$(echo "$COMBINED_PROMPT" | envsubst '${PR_NUMBER} ${PR_TITLE} ${PR_BODY} ${ISSUE_NUMBER} ${ISSUE_TITLE} ${ISSUE_BODY} ${ISSUE_COMMENTS} ${HEAD_REF} ${REPO}')
+
+          # Write prompt to file in the workspace (devcontainer mounts the workspace, not /tmp)
+          echo "$FINAL_PROMPT" > .review-prompt.txt
+          echo "Prompt assembled ($(wc -c < .review-prompt.txt) bytes)"
+
+      - name: Setup devcontainer mounts
+        if: steps.should-proceed.outputs.proceed == 'true'
+        run: mkdir -p ~/.config/gh ~/.claude ~/.azure
+
+      - name: Log in to GHCR
+        if: steps.should-proceed.outputs.proceed == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run Claude review in devcontainer
+        if: steps.should-proceed.outputs.proceed == 'true'
+        uses: devcontainers/ci@v0.3
+        with:
+          imageName: ${{ inputs.devcontainer_image }}
+          cacheFrom: ${{ inputs.devcontainer_image }}
+          push: never
+          env: |
+            CLAUDE_CODE_OAUTH_TOKEN=${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+            GH_TOKEN=${{ secrets.WORKFLOW_PAT }}
+            PR_NUMBER=${{ inputs.pr_number }}
+            PR_TITLE=${{ inputs.pr_title }}
+            PR_BODY_B64=${{ inputs.pr_body_b64 }}
+            ISSUE_NUMBER=${{ inputs.issue_number }}
+            ISSUE_TITLE=${{ inputs.issue_title }}
+            ISSUE_BODY_B64=${{ inputs.issue_body_b64 }}
+            HEAD_REF=${{ inputs.head_ref }}
+            REPO=${{ github.repository }}
+            REVIEW_TYPE=${{ inputs.review_type }}
+          runCmd: |
+            # Read the assembled prompt from workspace file
+            PROMPT=$(cat .review-prompt.txt 2>/dev/null || echo "")
+
+            # Fallback: if the prompt file wasn't mounted, reconstruct from env vars
+            if [ -z "$PROMPT" ]; then
+              echo "WARNING: Prompt file not found in devcontainer, using inline fallback"
+              PR_BODY=$(echo "$PR_BODY_B64" | base64 -d 2>/dev/null || echo "")
+              ISSUE_BODY=$(echo "$ISSUE_BODY_B64" | base64 -d 2>/dev/null || echo "")
+              PROMPT="You are reviewing PR #${PR_NUMBER} in ${REPO} (${REVIEW_TYPE} review).
+
+            PR Title: ${PR_TITLE}
+            PR Description: ${PR_BODY}
+            Issue #${ISSUE_NUMBER}: ${ISSUE_TITLE}
+            Issue Description: ${ISSUE_BODY}
+
+            Review the changes in this PR. Post your review as a comment using:
+            gh pr comment ${PR_NUMBER} --body 'YOUR_REVIEW'"
+            fi
+
+            claude --print \
+              --verbose \
+              --output-format stream-json \
+              --model ${{ inputs.model }} \
+              --dangerously-skip-permissions \
+              --max-turns ${{ inputs.max_turns }} \
+              "$PROMPT" < /dev/null 2>&1 | tee ${REVIEW_TYPE}-review-output.jsonl
+
+      - name: Upload review output
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ inputs.review_type }}-review-output
+          path: ${{ inputs.review_type }}-review-output.jsonl
+          retention-days: 7
