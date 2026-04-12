@@ -216,3 +216,11 @@ Based on dependencies and impact:
 - **/review reliability** — Per-comment concurrency group prevents cross-comment interference
 - ~~**Merge conflict resolution**~~ — Removed by fixer; violates frozen-SHA contract. Back on backlog as #12.
 - **PR metadata freshness** — Reviewers fetch current PR title/body via API instead of using stale push-time state
+
+### Caveman mode for CI agents (token reduction)
+
+**MERGED** — HML [#422](https://github.com/NickBorgersProbably/hide-my-list/pull/422). Vendored [caveman](https://github.com/JuliusBrussee/caveman) v1.5.1 rules, prepended to reviewer/fixer prompts via `review-codex-run`. Full intensity. Version pinned in `.github/ci/versions.env`. Validation test: HML [#425](https://github.com/NickBorgersProbably/hide-my-list/pull/425).
+
+Will carry to HA/HAPS as part of migration:
+- **Codex**: prompt prepend in `review-codex-run` (same pattern)
+- **Claude Code**: project-level `.claude/settings.json` with SessionStart hook + prompt prepend in `run-ci-agent`
