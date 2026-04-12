@@ -196,9 +196,9 @@ HML maintains both a legacy v1 pipeline and new v2 pipeline, toggled by `vars.RE
 Based on dependencies and impact:
 
 1. ~~**Slash commands** — Add `/autoresolve` + `/review` to all repos~~ **DONE** — PRs: HA [#986](https://github.com/NickBorgers/home-automation/pull/986), HAPS [#213](https://github.com/NickBorgers/home-automation-plus-security/pull/213), HML [#415](https://github.com/NickBorgersProbably/hide-my-list/pull/415)
-2. ~~**Remove `@codex` mentions** — Replace with `/autoresolve` in HAPS and HML (agent-agnostic)~~ **IN REVIEW** — PRs: HAPS [#215](https://github.com/NickBorgers/home-automation-plus-security/pull/215), HML [#417](https://github.com/NickBorgersProbably/hide-my-list/pull/417)
+2. ~~**Remove `@codex` mentions + interactive agent jobs** — Replace with `/autoresolve` in HAPS and HML, remove interactive "respond to comment" jobs from all 3 repos~~ **DONE** — PRs: HAPS [#215](https://github.com/NickBorgers/home-automation-plus-security/pull/215)+[#217](https://github.com/NickBorgers/home-automation-plus-security/pull/217), HML [#417](https://github.com/NickBorgersProbably/hide-my-list/pull/417), HA [#987](https://github.com/NickBorgers/home-automation/pull/987)
 3. ~~**Version pinning**~~ **ALREADY DONE** — HML already had `versions.env`
-4. ~~**CLI version sync** — Align versions, ensure auto-update workflows match~~ **IN REVIEW** — PRs: HAPS [#216](https://github.com/NickBorgers/home-automation-plus-security/pull/216), HML [#418](https://github.com/NickBorgersProbably/hide-my-list/pull/418)
+4. ~~**CLI version sync** — Align versions, ensure auto-update workflows match~~ **DONE** — PRs: HAPS [#216](https://github.com/NickBorgers/home-automation-plus-security/pull/216), HML [#418](https://github.com/NickBorgersProbably/hide-my-list/pull/418)
 5. **JSON review schemas** — Port `reviewer-v1.json` and `fix-result-v1.json` to HA/HAPS
 6. **Deterministic judge** — Port `aggregate.mjs` to HA/HAPS (depends on #5)
 7. **SHA-keyed dedup** — Port commit-status claiming to HA/HAPS (depends on #6)
@@ -206,4 +206,13 @@ Based on dependencies and impact:
 9. **Failure diagnosis dedup** — Port fingerprinting to HA/HAPS
 10. **Agent invocation convergence** — Decide on `run-ci-agent` vs `review-codex-run` layering
 11. **CI image consolidation** — Shared base image or template
-12. **Fixer merge conflict resolution** — The fixer stage should rebase/merge main into the PR branch before applying fixes, so the PR is merge-ready when it reaches GO. Currently the fixer only addresses review feedback; merge conflicts are left for humans.
+12. ~~**Fixer merge conflict resolution**~~ **IN REVIEW** — HML [#421](https://github.com/NickBorgersProbably/hide-my-list/pull/421) — fixer now rebases onto main before applying fixes
+
+### HML v2 Pipeline Maturity (prerequisite for porting to HA/HAPS)
+
+All addressed in HML [#421](https://github.com/NickBorgersProbably/hide-my-list/pull/421):
+
+- **UID permissions** — Clean stale fixer artifacts before Codex run (UID 1001→1000 mismatch)
+- **/review reliability** — Per-comment concurrency group prevents cross-comment interference
+- **Merge conflict resolution** — Fixer rebases onto main before applying fixes
+- **PR metadata freshness** — Reviewers fetch current PR title/body via API instead of using stale push-time state
