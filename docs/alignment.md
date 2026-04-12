@@ -195,13 +195,14 @@ HML maintains both a legacy v1 pipeline and new v2 pipeline, toggled by `vars.RE
 
 Based on dependencies and impact:
 
-1. **Version pinning** — Quick win: add `versions.env` to HML
-2. **CLI version sync** — Align versions, ensure auto-update workflows match
-3. **Slash commands** — Add `/autoresolve` + `/review` to all repos
-4. **JSON review schemas** — Port `reviewer-v1.json` and `fix-result-v1.json` to HA/HAPS
-5. **Deterministic judge** — Port `aggregate.mjs` to HA/HAPS (depends on #4)
-6. **SHA-keyed dedup** — Port commit-status claiming to HA/HAPS (depends on #5)
-7. **Commit-status state** — Replace label-based tracking with commit statuses
-8. **Failure diagnosis dedup** — Port fingerprinting to HA/HAPS
-9. **Agent invocation convergence** — Decide on `run-ci-agent` vs `review-codex-run` layering
-10. **CI image consolidation** — Shared base image or template
+1. ~~**Slash commands** — Add `/autoresolve` + `/review` to all repos~~ **DONE** — PRs: HA [#986](https://github.com/NickBorgers/home-automation/pull/986), HAPS [#213](https://github.com/NickBorgers/home-automation-plus-security/pull/213), HML [#415](https://github.com/NickBorgersProbably/hide-my-list/pull/415)
+2. **Remove `@codex` mentions** — Replace with `/autoresolve` in HAPS and HML (agent-agnostic). Blocked on #1 merge + validation.
+3. **Version pinning** — Quick win: add `versions.env` to HML
+4. **CLI version sync** — Align versions, ensure auto-update workflows match
+5. **JSON review schemas** — Port `reviewer-v1.json` and `fix-result-v1.json` to HA/HAPS
+6. **Deterministic judge** — Port `aggregate.mjs` to HA/HAPS (depends on #5)
+7. **SHA-keyed dedup** — Port commit-status claiming to HA/HAPS (depends on #6)
+8. **Commit-status state** — Replace label-based tracking with commit statuses
+9. **Failure diagnosis dedup** — Port fingerprinting to HA/HAPS
+10. **Agent invocation convergence** — Decide on `run-ci-agent` vs `review-codex-run` layering
+11. **CI image consolidation** — Shared base image or template
