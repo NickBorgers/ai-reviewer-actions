@@ -196,7 +196,7 @@ HML maintains both a legacy v1 pipeline and new v2 pipeline, toggled by `vars.RE
 Based on dependencies and impact:
 
 1. ~~**Slash commands** — Add `/autoresolve` + `/review` to all repos~~ **DONE** — PRs: HA [#986](https://github.com/NickBorgers/home-automation/pull/986), HAPS [#213](https://github.com/NickBorgers/home-automation-plus-security/pull/213), HML [#415](https://github.com/NickBorgersProbably/hide-my-list/pull/415)
-2. **Remove `@codex` mentions** — Replace with `/autoresolve` in HAPS and HML (agent-agnostic). Blocked on #1 merge + validation.
+2. ~~**Remove `@codex` mentions** — Replace with `/autoresolve` in HAPS and HML (agent-agnostic)~~ **IN REVIEW** — PRs: HAPS [#215](https://github.com/NickBorgers/home-automation-plus-security/pull/215), HML [#417](https://github.com/NickBorgersProbably/hide-my-list/pull/417)
 3. **Version pinning** — Quick win: add `versions.env` to HML
 4. **CLI version sync** — Align versions, ensure auto-update workflows match
 5. **JSON review schemas** — Port `reviewer-v1.json` and `fix-result-v1.json` to HA/HAPS
