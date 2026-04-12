@@ -206,3 +206,4 @@ Based on dependencies and impact:
 9. **Failure diagnosis dedup** — Port fingerprinting to HA/HAPS
 10. **Agent invocation convergence** — Decide on `run-ci-agent` vs `review-codex-run` layering
 11. **CI image consolidation** — Shared base image or template
+12. **Fixer merge conflict resolution** — The fixer stage should rebase/merge main into the PR branch before applying fixes, so the PR is merge-ready when it reaches GO. Currently the fixer only addresses review feedback; merge conflicts are left for humans.
