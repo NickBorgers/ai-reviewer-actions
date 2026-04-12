@@ -197,8 +197,8 @@ Based on dependencies and impact:
 
 1. ~~**Slash commands** — Add `/autoresolve` + `/review` to all repos~~ **DONE** — PRs: HA [#986](https://github.com/NickBorgers/home-automation/pull/986), HAPS [#213](https://github.com/NickBorgers/home-automation-plus-security/pull/213), HML [#415](https://github.com/NickBorgersProbably/hide-my-list/pull/415)
 2. ~~**Remove `@codex` mentions** — Replace with `/autoresolve` in HAPS and HML (agent-agnostic)~~ **IN REVIEW** — PRs: HAPS [#215](https://github.com/NickBorgers/home-automation-plus-security/pull/215), HML [#417](https://github.com/NickBorgersProbably/hide-my-list/pull/417)
-3. **Version pinning** — Quick win: add `versions.env` to HML
-4. **CLI version sync** — Align versions, ensure auto-update workflows match
+3. ~~**Version pinning**~~ **ALREADY DONE** — HML already had `versions.env`
+4. ~~**CLI version sync** — Align versions, ensure auto-update workflows match~~ **IN REVIEW** — PRs: HAPS [#216](https://github.com/NickBorgers/home-automation-plus-security/pull/216), HML [#418](https://github.com/NickBorgersProbably/hide-my-list/pull/418)
 5. **JSON review schemas** — Port `reviewer-v1.json` and `fix-result-v1.json` to HA/HAPS
 6. **Deterministic judge** — Port `aggregate.mjs` to HA/HAPS (depends on #5)
 7. **SHA-keyed dedup** — Port commit-status claiming to HA/HAPS (depends on #6)
