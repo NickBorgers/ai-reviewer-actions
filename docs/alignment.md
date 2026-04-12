@@ -206,13 +206,13 @@ Based on dependencies and impact:
 9. **Failure diagnosis dedup** — Port fingerprinting to HA/HAPS
 10. **Agent invocation convergence** — Decide on `run-ci-agent` vs `review-codex-run` layering
 11. **CI image consolidation** — Shared base image or template
-12. ~~**Fixer merge conflict resolution**~~ **IN REVIEW** — HML [#421](https://github.com/NickBorgersProbably/hide-my-list/pull/421) — fixer now rebases onto main before applying fixes
+12. **Fixer merge conflict resolution** — Still needed. The naive rebase approach violated the frozen-SHA review contract (reviewers reviewed original tree, rebase introduces unreviewed main commits). Needs a more careful design — possibly a pre-review rebase stage before reviewers run, or a post-verdict rebase-and-retest.
 
 ### HML v2 Pipeline Maturity (prerequisite for porting to HA/HAPS)
 
-All addressed in HML [#421](https://github.com/NickBorgersProbably/hide-my-list/pull/421):
+**DONE** — HML [#421](https://github.com/NickBorgersProbably/hide-my-list/pull/421) merged with 3 of 4 fixes (fixer correctly removed the rebase as architecturally unsound):
 
 - **UID permissions** — Clean stale fixer artifacts before Codex run (UID 1001→1000 mismatch)
 - **/review reliability** — Per-comment concurrency group prevents cross-comment interference
-- **Merge conflict resolution** — Fixer rebases onto main before applying fixes
+- ~~**Merge conflict resolution**~~ — Removed by fixer; violates frozen-SHA contract. Back on backlog as #12.
 - **PR metadata freshness** — Reviewers fetch current PR title/body via API instead of using stale push-time state
